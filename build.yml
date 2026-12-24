@@ -1,0 +1,201 @@
+name: Build BansheMiecze
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Stworz pliki pluginu
+        run: |
+          mkdir -p "$(dirname src/main/java/pl/banshe/miecze/Main.java)"
+          cat > src/main/java/pl/banshe/miecze/Main.java <<'KONIEC'
+          package pl.banshe.miecze;
+
+          import java.util.*;
+          import net.kyori.adventure.text.Component;
+          import net.kyori.adventure.text.format.NamedTextColor;
+          import net.kyori.adventure.text.format.TextDecoration;
+          import org.bukkit.*;
+          import org.bukkit.command.*;
+          import org.bukkit.entity.*;
+          import org.bukkit.event.*;
+          import org.bukkit.event.player.PlayerItemHeldEvent;
+          import org.bukkit.inventory.ItemStack;
+          import org.bukkit.inventory.meta.ItemMeta;
+          import org.bukkit.inventory.meta.components.CustomModelDataComponent;
+          import org.bukkit.plugin.java.JavaPlugin;
+          import org.bukkit.potion.PotionEffect;
+          import org.bukkit.potion.PotionEffectType;
+
+          public class Main extends JavaPlugin implements Listener {
+              private static final long COOLDOWN = 30_000;
+              private final Map<String, Long> cooldowns = new HashMap<>();
+
+              @Override
+              public void onEnable() {
+                  getServer().getPluginManager().registerEvents(this, this);
+                  // particle wokol gracza trzymajacego miecz
+                  getServer().getScheduler().runTaskTimer(this, () -> {
+                      for (Player p : getServer().getOnlinePlayers()) {
+                          int id = swordId(p.getInventory().getItemInMainHand());
+                          if (id == 0) continue;
+                          Color c = id == 1 ? Color.fromRGB(178, 0, 255) : Color.fromRGB(75, 168, 255);
+                          p.getWorld().spawnParticle(Particle.DUST, p.getLocation().add(0, 1, 0), 4,
+                                  0.4, 0.5, 0.4, 0, new Particle.DustOptions(c, 0.8f));
+                      }
+                  }, 0L, 5L);
+              }
+
+              private int swordId(ItemStack item) {
+                  if (item == null || item.getType() != Material.NETHERITE_SWORD || !item.hasItemMeta()) return 0;
+                  List<Float> f = item.getItemMeta().getCustomModelDataComponent().getFloats();
+                  if (f.isEmpty()) return 0;
+                  int id = f.get(0).intValue();
+                  return id == 1 || id == 2 ? id : 0;
+              }
+
+              @EventHandler(ignoreCancelled = true)
+              public void onKey(PlayerItemHeldEvent e) {
+                  Player p = e.getPlayer();
+                  int key = e.getNewSlot();
+                  if (!p.isSneaking() || key > 2) return;
+                  if (swordId(p.getInventory().getItem(e.getPreviousSlot())) == 0) return;
+                  e.setCancelled(true);
+
+                  String id = p.getUniqueId() + ":" + key;
+                  long left = cooldowns.getOrDefault(id, 0L) - System.currentTimeMillis();
+                  if (left > 0) {
+                      p.sendActionBar(Component.text("Umiejętność ładuje się: " + (left / 1000 + 1) + " s", NamedTextColor.RED));
+                      return;
+                  }
+                  boolean used = switch (key) {
+                      case 0 -> lightning(p);
+                      case 1 -> fangs(p);
+                      default -> speed(p);
+                  };
+                  if (used) cooldowns.put(id, System.currentTimeMillis() + COOLDOWN);
+              }
+
+              private boolean lightning(Player p) {
+                  var block = p.getTargetBlockExact(40);
+                  if (block == null) {
+                      p.sendActionBar(Component.text("Spójrz na blok (max 40)", NamedTextColor.RED));
+                      return false;
+                  }
+                  Location l = block.getLocation().add(0.5, 1, 0.5);
+                  World w = l.getWorld();
+                  w.strikeLightningEffect(l); // bez ognia i niszczenia
+                  for (Entity en : w.getNearbyEntities(l, 3, 3, 3)) {
+                      if (en instanceof LivingEntity le && !en.equals(p)) le.damage(10, p);
+                  }
+                  w.spawnParticle(Particle.ELECTRIC_SPARK, l, 150, 1.5, 1, 1.5, 0.3);
+                  return true;
+              }
+
+              private boolean fangs(Player p) {
+                  Location start = p.getLocation();
+                  var dir = start.getDirection().setY(0);
+                  if (dir.lengthSquared() < 0.01) return false;
+                  dir.normalize();
+                  for (int i = 1; i <= 10; i++) {
+                      Location l = start.clone().add(dir.clone().multiply(i * 1.2));
+                      getServer().getScheduler().runTaskLater(this, () -> {
+                          l.getWorld().spawn(l, EvokerFangs.class, f -> f.setOwner(p));
+                          l.getWorld().spawnParticle(Particle.WITCH, l, 15, 0.3, 0.3, 0.3, 0);
+                      }, i * 2L);
+                  }
+                  return true;
+              }
+
+              private boolean speed(Player p) {
+                  p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 200, 1));
+                  p.getWorld().playSound(p.getLocation(), Sound.ENTITY_BREEZE_WIND_BURST, 1f, 1.4f);
+                  new org.bukkit.scheduler.BukkitRunnable() {
+                      int t = 0;
+                      @Override
+                      public void run() {
+                          if (t++ >= 100 || !p.isOnline() || p.isDead()) { cancel(); return; }
+                          p.getWorld().spawnParticle(Particle.CLOUD, p.getLocation().add(0, 0.1, 0), 3, 0.2, 0.05, 0.2, 0.01);
+                      }
+                  }.runTaskTimer(this, 0L, 2L);
+                  return true;
+              }
+
+              private Component lore(String t) {
+                  return Component.text(t, NamedTextColor.LIGHT_PURPLE).decoration(TextDecoration.ITALIC, false);
+              }
+
+              @Override
+              public boolean onCommand(CommandSender s, Command c, String label, String[] args) {
+                  if (!(s instanceof Player p)) return false;
+                  if (c.getName().equalsIgnoreCase("give-kierosword")) args = new String[]{"1"};
+                  if (args.length != 1 || !(args[0].equals("1") || args[0].equals("2"))) return false;
+                  ItemStack item = new ItemStack(Material.NETHERITE_SWORD);
+                  ItemMeta meta = item.getItemMeta();
+                  CustomModelDataComponent cmd = meta.getCustomModelDataComponent();
+                  cmd.setFloats(List.of(Float.parseFloat(args[0])));
+                  meta.setCustomModelDataComponent(cmd);
+                  boolean first = args[0].equals("1");
+                  meta.displayName(Component.text(first ? "KieroSword" : "Niebieska Katana",
+                          first ? NamedTextColor.GRAY : NamedTextColor.AQUA, TextDecoration.BOLD)
+                          .decoration(TextDecoration.ITALIC, false));
+                  meta.lore(List.of(
+                          lore("Kucnij i kliknij (miecz w slocie 4-9):"),
+                          lore("1 - Pioruny"),
+                          lore("2 - Szczęki evokera"),
+                          lore("3 - Szybkość II na 10 s")));
+                  item.setItemMeta(meta);
+                  p.getInventory().addItem(item);
+                  return true;
+              }
+          }
+          KONIEC
+          mkdir -p "$(dirname src/main/resources/plugin.yml)"
+          cat > src/main/resources/plugin.yml <<'KONIEC'
+          name: BansheMiecze
+          version: "1.0"
+          main: pl.banshe.miecze.Main
+          api-version: "1.21"
+          commands:
+            give-kierosword:
+              usage: /give-kierosword
+              permission: banshemiecze.give
+            banshemiecz:
+              usage: /banshemiecz <1|2>
+              permission: banshemiecze.give
+          permissions:
+            banshemiecze.give:
+              default: op
+          KONIEC
+          mkdir -p "$(dirname pom.xml)"
+          cat > pom.xml <<'KONIEC'
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>pl.banshe</groupId>
+            <artifactId>BansheMiecze</artifactId>
+            <version>1.0</version>
+            <properties>
+              <maven.compiler.release>21</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+            <repositories>
+              <repository><id>papermc</id><url>https://repo.papermc.io/repository/maven-public/</url></repository>
+            </repositories>
+            <dependencies>
+              <dependency>
+                <groupId>io.papermc.paper</groupId>
+                <artifactId>paper-api</artifactId>
+                <version>1.21.11-R0.1-SNAPSHOT</version>
+                <scope>provided</scope>
+              </dependency>
+            </dependencies>
+          </project>
+          KONIEC
+      - run: mvn -B package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BansheMiecze
+          path: target/BansheMiecze-1.0.jar
